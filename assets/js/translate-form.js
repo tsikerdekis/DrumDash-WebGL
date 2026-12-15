@@ -21,7 +21,7 @@
     drop: $('tr-drop'), file: $('tr-file'), dropText: $('tr-drop-text'), detected: $('tr-detected'),
     progress: $('tr-progress'), fill: $('tr-progress-fill'), label: $('tr-progress-label'),
     error: $('tr-error'), info: $('tr-info'), results: $('tr-results'), downloads: $('tr-downloads'),
-    sheet: $('tr-sheet'),
+    sheet: $('tr-sheet'), srcWrap: $('tr-src-wrap'), srcDiff: $('tr-src-diff'),
   };
   if (!el.form) return;
 
@@ -65,9 +65,15 @@
     return t.charCodeAt(0) === 0xfeff ? t.slice(1) : t;
   }
 
+  // Paradiddle and DrumDash files carry no difficulty field, so the filename is
+  // the only signal - and it is often absent ("song.rlrr"). Defaulting a
+  // nameless file to Expert made a Hard chart be read as Expert, which then
+  // generated a "Hard" from it and never filled the levels the user expected.
+  // Paradiddle's own convention is that an unsuffixed file is the recorder's
+  // chart and its difficulty is unknown, so report nothing rather than guess.
   function difficultyFromName(name) {
     var m = /(expert|hard|medium|easy)/i.exec(name || '');
-    return m ? m[1].toLowerCase() : 'expert';
+    return m ? m[1].toLowerCase() : '';
   }
 
   function str(v) { return typeof v === 'string' ? v.trim() : ''; }
@@ -96,11 +102,12 @@
     var diff = difficultyFromName(name);
     var meta = obj.recordingMetadata || {};
     if (Array.isArray(obj.events)) {
-      return { format: 'rlrr', difficulties: [diff],
+      return { format: 'rlrr', difficulties: [diff], difficultyKnown: !!diff,
                title: str(meta.title) || str(obj.title), artist: str(meta.artist) || str(obj.artist) };
     }
     if (Array.isArray(obj.notes)) {
-      return { format: 'drumdash', difficulties: [diff], title: str(obj.title), artist: str(obj.artist) };
+      return { format: 'drumdash', difficulties: [diff], difficultyKnown: !!diff,
+               title: str(obj.title), artist: str(obj.artist) };
     }
     return null;
   }
@@ -121,6 +128,15 @@
   }
 
   function applyDetection(info) {
+    // Resolve the source difficulty BEFORE computing what can be generated, so
+    // the checkboxes reflect the level the user just chose in the dropdown.
+    // Ask only when the filename gave no answer: a Paradiddle export is often
+    // just "song.rlrr", and guessing Expert there is exactly what turned a Hard
+    // chart into an Expert and left the real Hard to be generated.
+    var needAsk = !!(info && (info.format === 'rlrr' || info.format === 'drumdash') && !info.difficultyKnown);
+    if (needAsk && el.srcDiff) info.difficulties = [el.srcDiff.value];
+    if (el.srcWrap) el.srcWrap.hidden = !needAsk;
+
     var can = info ? generatable(info.difficulties) : { hard: false, medium: false, easy: false };
     LOWER.forEach(function (t) {
       var box = document.querySelector('input[name="tr-diff"][value="' + t + '"]');
@@ -128,6 +144,17 @@
       box.disabled = !can[t];
       box.checked = can[t];
       note.textContent = !info ? '' : can[t] ? 'generated for you' : 'already in your file or higher than it';
+    });
+  }
+
+  // Changing the answer is the same as re-reading the file with a different name.
+  if (el.srcDiff) {
+    el.srcDiff.addEventListener('change', function () {
+      if (!detectedInfo) return;
+      detectedInfo.difficulties = [el.srcDiff.value];
+      detectedInfo.difficultyKnown = true;
+      applyDetection(detectedInfo);
+      updateNothingToDo(detectedInfo);
     });
   }
 
@@ -140,6 +167,13 @@
     ['title', 'artist'].forEach(function (k) {
       if (info[k] && !edited[k]) el[k].value = info[k];
     });
+  }
+
+  /** Warn when the chosen source difficulty leaves nothing to fill in. */
+  function updateNothingToDo(info) {
+    var can = generatable(info.difficulties);
+    if (Object.keys(can).some(function (t) { return can[t]; })) { clearError(); return; }
+    showError('Nothing to generate: every difficulty below this one already exists in your file.');
   }
 
   function chooseFile(file) {
@@ -162,13 +196,13 @@
         return;
       }
       detectedInfo = info;
-      el.detected.textContent = 'Detected: ' + FORMAT_LABEL[info.format] + ' chart (' +
-        info.difficulties.map(function (d) { return d.charAt(0).toUpperCase() + d.slice(1); }).join(', ') + ')';
+      el.detected.textContent = 'Detected: ' + FORMAT_LABEL[info.format] + ' chart' +
+        (info.difficulties[0] && info.difficultyKnown
+          ? ' (' + info.difficulties.map(function (d) { return d.charAt(0).toUpperCase() + d.slice(1); }).join(', ') + ')'
+          : '');
       applyDetection(info);
       prefill(info);
-      if (!Object.keys(generatable(info.difficulties)).some(function (t) { return generatable(info.difficulties)[t]; })) {
-        showError('Nothing to generate: Hard, Medium and Easy all already exist, or the file is Easy.');
-      }
+      updateNothingToDo(info);
     });
   }
 
@@ -256,7 +290,11 @@
     var digest = installId.replace(/^web-/, '').replace(/[^a-zA-Z0-9]/g, '');
     var username = 'web-' + digest.slice(0, 40);
     // One slot, named for the difficulty the file holds (a .chart holds several; any slot works).
-    var slot = 'src_' + (info.format === 'clonehero' ? 'expert' : info.difficulties[0]);
+    // An unanswered difficulty falls back to the expert slot only because the
+    // server requires ONE named slot; the value the job acts on is
+    // primary_difficulty, sent below.
+    var srcDiff = info.format === 'clonehero' ? 'expert' : (info.difficulties[0] || 'expert');
+    var slot = 'src_' + srcDiff;
     // Sheet music is a separate product: the job renders two score files per
     // difficulty when asked, which tripled the archive for people who only
     // wanted a playable chart. Ask for it explicitly.
@@ -268,6 +306,9 @@
         username: username, type: 'translate', install_id: installId, platform: 'web',
         input_format: info.format, output_format: radio('tr-out'),
         targets: targets, optional_files: [slot], include_sheet: wantSheet,
+        // Which difficulty the uploaded chart actually is. The slot name can
+        // only spell four values and is not what the job reads; this is.
+        primary_difficulty: srcDiff,
         title: el.title.value.trim() || undefined, artist: el.artist.value.trim() || undefined,
       });
     }).then(function (submit) {
@@ -294,11 +335,29 @@
     clonehero_ini: ['song.ini', 'Clone Hero song.ini (metadata)'],
   };
 
-  function entriesFor(urls) {
+  function entriesFor(urls, primary) {
     var out = { charts: [], pdf: [], xml: [] };
     Object.keys(CHART_NAMES).forEach(function (k) {
       if (urls[k]) out.charts.push({ key: k, url: urls[k], file: CHART_NAMES[k][0], label: CHART_NAMES[k][1] });
     });
+    // DrumDash and Paradiddle name the Expert file with no suffix (the app's
+    // convention). A converter run whose HIGHEST difficulty was Hard returns
+    // its Hard chart under that unsuffixed key, so the file has to be named for
+    // the difficulty it actually holds or the user gets "expert.drumdash"
+    // containing a Hard chart.
+    if (primary && primary !== 'expert') {
+      var cap = CAP[primary];
+      if (out.charts.some(function (c) { return c.key === 'drumdash'; })) {
+        var dd = out.charts.filter(function (c) { return c.key === 'drumdash'; })[0];
+        dd.file = primary + '.drumdash';
+        dd.label = 'DrumDash ' + cap;
+      }
+      if (out.charts.some(function (c) { return c.key === 'rlrr'; })) {
+        var rl = out.charts.filter(function (c) { return c.key === 'rlrr'; })[0];
+        rl.file = 'rlrr_' + primary + '.json';
+        rl.label = 'Paradiddle ' + cap;
+      }
+    }
     DIFFS.forEach(function (d) {
       if (urls['sheet_pdf_' + d]) out.pdf.push({ key: 'sheet_pdf_' + d, url: urls['sheet_pdf_' + d], file: 'sheet_' + d + '.pdf', label: CAP[d] + ' sheet music (PDF)' });
       if (urls['sheet_musicxml_' + d]) out.xml.push({ key: 'sheet_musicxml_' + d, url: urls['sheet_musicxml_' + d], file: 'sheet_' + d + '.musicxml', label: CAP[d] + ' sheet music (MusicXML)' });
@@ -345,7 +404,8 @@
   }
 
   function renderResults(status) {
-    var e = entriesFor(status.download_urls || {});
+    var primary = String(status.primary_difficulty || 'expert').toLowerCase();
+    var e = entriesFor(status.download_urls || {}, primary);
     // Deploy-order guard: an older worker renders sheet music regardless of
     // what we asked for, and the API/site deploy separately. If the box is not
     // ticked, drop those files here too, so the user sees exactly the format
@@ -370,7 +430,12 @@
     var gen = status.generated_difficulties || {};
     var made = Object.keys(gen);
     if (made.length) {
-      el.info.textContent = 'Generated ' + made.join(', ') + ' from ' +
+      // Say what was KEPT as well as what was generated: the original chart is
+      // always part of the download, and a user who asked only for Medium+Easy
+      // should not be surprised to find their own Hard in the archive.
+      var kept = status.provided_difficulties || [];
+      el.info.textContent = (kept.length ? 'Kept your ' + kept.join(', ') + '. ' : '') +
+        'Generated ' + made.join(', ') + ' from ' +
         made.map(function (t) { return gen[t]; }).filter(function (v, i, a) { return a.indexOf(v) === i; }).join(' / ') + '.';
       el.info.classList.add('tx-visible');
     }

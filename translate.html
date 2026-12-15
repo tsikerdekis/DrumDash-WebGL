@@ -33,9 +33,21 @@ breadcrumb:
                     </label>
                     <p class="tr-detected" id="tr-detected" hidden></p>
 
+                    <div class="tx-field" id="tr-src-wrap" hidden>
+                        <label class="tx-label" for="tr-src-diff">What difficulty is this chart?</label>
+                        <select class="tx-input" id="tr-src-diff">
+                            <option value="expert" selected>Expert</option>
+                            <option value="hard">Hard</option>
+                            <option value="medium">Medium</option>
+                            <option value="easy">Easy</option>
+                        </select>
+                        <p class="tx-field-help">The filename did not say. Your chart is kept as-is
+                            and only the difficulties below it are filled in &mdash; Expert is never invented.</p>
+                    </div>
+
                     <div class="tx-field">
                         <span class="tx-label">Generate these difficulties</span>
-                        <p class="tx-field-help">Uncheck any you don't need. You get only the ones you pick, not your original.</p>
+                        <p class="tx-field-help">Uncheck any you don't need. Your original chart is always included.</p>
                         <div class="tx-formats">
                             <label class="tx-format"><input type="checkbox" name="tr-diff" value="hard" checked>
                                 <span><strong>Hard</strong><small id="tr-note-hard"></small></span></label>
